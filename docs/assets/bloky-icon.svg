@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 108 108" role="img" aria-labelledby="title">
+  <title id="title">Bloky three-block L-shaped icon</title>
+  <rect width="108" height="108" rx="22" fill="#13233A"/>
+  <path fill="#4DB6FF" d="M26 26h24v24H26z"/>
+  <path fill="#2E8BFF" d="M58 26h24v24H58z"/>
+  <path fill="#6DCCFF" d="M26 58h24v24H26z"/>
+  <path fill="#BBE7FF" d="M29 29h18v4H29z"/>
+  <path fill="#A7DEFF" d="M61 29h18v4H61z"/>
+  <path fill="#CAEEFF" d="M29 61h18v4H29z"/>
+</svg>

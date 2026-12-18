@@ -1,0 +1,494 @@
+package com.martin.blokudoku.app.ui
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.martin.blokudoku.feature.game.vm.GameIntent
+import com.martin.blokudoku.feature.game.vm.GameUiState
+import com.martin.blokudoku.feature.game.vm.GameViewModelContract
+import com.martin.blokudoku.feature.game.vm.TrayPieceUi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+@Composable
+fun GameScreen(viewModel: GameViewModelContract) {
+    var state by remember { mutableStateOf(viewModel.currentState) }
+    var selectedTrayIndex by remember { mutableStateOf<Int?>(null) }
+    var boardBounds by remember { mutableStateOf<Rect?>(null) }
+    var dragState by remember { mutableStateOf<ActiveDrag?>(null) }
+    val piecePositions = remember { mutableStateMapOf<Int, Offset>() }
+
+    val clearEpochs = remember { mutableStateMapOf<Int, Int>() }
+    var clearEpochCounter by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    DisposableEffect(viewModel) {
+        val listener: (GameUiState) -> Unit = { updated ->
+            val previous = state.boardCells
+            val clearedIndices = previous.indices.filter { i -> previous[i] && !updated.boardCells[i] }
+            if (clearedIndices.isNotEmpty()) {
+                clearedIndices.forEach { idx ->
+                    clearEpochCounter += 1
+                    clearEpochs[idx] = clearEpochCounter
+                    scope.launch {
+                        delay(360)
+                        clearEpochs.remove(idx)
+                    }
+                }
+            }
+            state = updated
+        }
+        viewModel.addStateListener(listener)
+        onDispose { viewModel.removeStateListener(listener) }
+    }
+
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Score: ${state.score}", modifier = Modifier.testTag("score_text"))
+                        Text("Best: ${state.bestScore}")
+                        Text("Streak: ${state.streak}")
+                    }
+
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val boardGap = 2.dp
+                        val boardCell = (maxWidth - boardGap * 8) / 9
+                        val density = LocalDensity.current
+                        val boardCellPx = with(density) { boardCell.toPx() }
+                        val boardGapPx = with(density) { boardGap.toPx() }
+
+                        val preview = computeDropPreview(
+                            dragState = dragState,
+                            boardBounds = boardBounds,
+                            boardCells = state.boardCells,
+                            boardCellPx = boardCellPx,
+                            boardGapPx = boardGapPx
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .onGloballyPositioned { coordinates ->
+                                    boardBounds = coordinates.boundsInRoot()
+                                }
+                        ) {
+                            BoardGrid(
+                                modifier = Modifier.matchParentSize(),
+                                boardCells = state.boardCells,
+                                cellSize = boardCell,
+                                cellGap = boardGap,
+                                clearEpochs = clearEpochs,
+                                dropPreview = preview,
+                                onCellTapped = { row, col ->
+                                    val trayIndex = selectedTrayIndex ?: return@BoardGrid
+                                    viewModel.onIntent(GameIntent.DropRequested(trayIndex, row, col))
+                                    selectedTrayIndex = null
+                                }
+                            )
+                        }
+                    }
+
+                    Text("Tray")
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        state.trayPieces.forEachIndexed { index, piece ->
+                            TrayPieceSlot(
+                                trayIndex = index,
+                                piece = piece,
+                                selected = selectedTrayIndex == index,
+                                onTapped = {
+                                    if (piece != null) {
+                                        selectedTrayIndex = index
+                                        viewModel.onIntent(GameIntent.DragStarted(index))
+                                    }
+                                },
+                                onPiecePositioned = { topLeft ->
+                                    piecePositions[index] = topLeft
+                                },
+                                onDragStart = {
+                                    val topLeft = piecePositions[index] ?: return@TrayPieceSlot
+                                    val pieceValue = piece ?: return@TrayPieceSlot
+                                    selectedTrayIndex = index
+                                    viewModel.onIntent(GameIntent.DragStarted(index))
+                                    dragState = ActiveDrag(
+                                        trayIndex = index,
+                                        piece = pieceValue,
+                                        pieceTopLeft = topLeft,
+                                        dragDelta = Offset.Zero
+                                    )
+                                },
+                                onDrag = { delta ->
+                                    val current = dragState ?: return@TrayPieceSlot
+                                    dragState = current.copy(dragDelta = current.dragDelta + delta)
+                                },
+                                onDragEnd = {
+                                    val preview = computeDropPreview(
+                                        dragState = dragState,
+                                        boardBounds = boardBounds,
+                                        boardCells = state.boardCells,
+                                        boardCellPx = 32f,
+                                        boardGapPx = 2f,
+                                        clampToBoard = false
+                                    )
+                                    if (preview != null) {
+                                        viewModel.onIntent(
+                                            GameIntent.DropRequested(
+                                                preview.trayIndex,
+                                                preview.anchorRow,
+                                                preview.anchorCol
+                                            )
+                                        )
+                                        selectedTrayIndex = null
+                                    }
+                                    dragState = null
+                                },
+                                onDragCancel = { dragState = null }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { viewModel.onIntent(GameIntent.PauseTapped) }) {
+                            Text(if (state.showPauseOverlay) "Resume" else "Pause")
+                        }
+                        Button(
+                            modifier = Modifier.testTag("restart_button"),
+                            onClick = { viewModel.onIntent(GameIntent.RestartTapped) }
+                        ) {
+                            Text("Restart")
+                        }
+                    }
+                }
+
+                val currentDrag = dragState
+                if (currentDrag != null) {
+                    val floatingTopLeft = currentDrag.pieceTopLeft + currentDrag.dragDelta
+                    TrayPieceObject(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    floatingTopLeft.x.roundToInt(),
+                                    floatingTopLeft.y.roundToInt()
+                                )
+                            }
+                            .testTag("dragging_piece"),
+                        piece = currentDrag.piece,
+                        highlighted = true
+                    )
+                }
+            }
+
+            if (state.showGameOverDialog) {
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = { Text("Game Over") },
+                    text = { Text("Final score: ${state.score}") },
+                    confirmButton = {
+                        Button(onClick = { viewModel.onIntent(GameIntent.RestartTapped) }) {
+                            Text("Play Again")
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+private data class ActiveDrag(
+    val trayIndex: Int,
+    val piece: TrayPieceUi,
+    val pieceTopLeft: Offset,
+    val dragDelta: Offset
+)
+
+private data class DropPreview(
+    val trayIndex: Int,
+    val anchorRow: Int,
+    val anchorCol: Int,
+    val inBoundsCells: Set<Int>,
+    val valid: Boolean
+)
+
+private fun computeDropPreview(
+    dragState: ActiveDrag?,
+    boardBounds: Rect?,
+    boardCells: List<Boolean>,
+    boardCellPx: Float,
+    boardGapPx: Float,
+    clampToBoard: Boolean = true
+): DropPreview? {
+    val drag = dragState ?: return null
+    val bounds = boardBounds ?: return null
+
+    val stepX = boardCellPx + boardGapPx
+    val stepY = boardCellPx + boardGapPx
+    val finalTopLeft = drag.pieceTopLeft + drag.dragDelta
+    var col = floor((finalTopLeft.x - bounds.left) / stepX).toInt()
+    var row = floor((finalTopLeft.y - bounds.top) / stepY).toInt()
+
+    if (clampToBoard) {
+        col = col.coerceIn(-2, 10)
+        row = row.coerceIn(-2, 10)
+    }
+
+    var valid = true
+    val inBounds = mutableSetOf<Int>()
+    drag.piece.offsets.forEach { offset ->
+        val r = row + offset.row
+        val c = col + offset.col
+        if (r !in 0..8 || c !in 0..8) {
+            valid = false
+            return@forEach
+        }
+        val idx = r * 9 + c
+        inBounds.add(idx)
+        if (boardCells.getOrNull(idx) == true) {
+            valid = false
+        }
+    }
+
+    return DropPreview(
+        trayIndex = drag.trayIndex,
+        anchorRow = row,
+        anchorCol = col,
+        inBoundsCells = inBounds,
+        valid = valid
+    )
+}
+
+@Composable
+private fun TrayPieceSlot(
+    trayIndex: Int,
+    piece: TrayPieceUi?,
+    selected: Boolean,
+    onTapped: () -> Unit,
+    onPiecePositioned: (Offset) -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit
+) {
+    val slotColor = if (selected) Color(0xFFD6E5FF) else Color(0xFFF5F1E8)
+
+    Box(
+        modifier = Modifier
+            .size(width = 108.dp, height = 96.dp)
+            .background(slotColor, RoundedCornerShape(12.dp))
+            .testTag("tray_button_$trayIndex")
+            .clickable(enabled = piece != null) { onTapped() },
+        contentAlignment = Alignment.Center
+    ) {
+        if (piece == null) {
+            Text("Used")
+        } else {
+            TrayPieceObject(
+                modifier = Modifier
+                    .onGloballyPositioned { coordinates ->
+                        onPiecePositioned(coordinates.boundsInRoot().topLeft)
+                    }
+                    .pointerInput(piece.id) {
+                        detectDragGestures(
+                            onDragStart = { onDragStart() },
+                            onDragEnd = onDragEnd,
+                            onDragCancel = onDragCancel,
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                onDrag(dragAmount)
+                            }
+                        )
+                    },
+                piece = piece,
+                highlighted = selected
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrayPieceObject(
+    modifier: Modifier,
+    piece: TrayPieceUi,
+    highlighted: Boolean
+) {
+    val maxRow = piece.offsets.maxOfOrNull { it.row } ?: 0
+    val maxCol = piece.offsets.maxOfOrNull { it.col } ?: 0
+    val cellSize = 18.dp
+    val gap = 2.dp
+    val width = cellSize * (maxCol + 1) + gap * maxCol
+    val height = cellSize * (maxRow + 1) + gap * maxRow
+    val blockColor = if (highlighted) Color(0xFF275DA8) else Color(0xFF3A7BD5)
+
+    Box(modifier = modifier.size(width = width, height = height)) {
+        piece.offsets.forEach { offset ->
+            Box(
+                modifier = Modifier
+                    .offset(
+                        x = (cellSize + gap) * offset.col,
+                        y = (cellSize + gap) * offset.row
+                    )
+                    .size(cellSize)
+                    .background(blockColor, RoundedCornerShape(4.dp))
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoardGrid(
+    modifier: Modifier,
+    boardCells: List<Boolean>,
+    cellSize: Dp,
+    cellGap: Dp,
+    clearEpochs: Map<Int, Int>,
+    dropPreview: DropPreview?,
+    onCellTapped: (row: Int, col: Int) -> Unit
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(cellGap)
+    ) {
+        for (row in 0 until 9) {
+            Row(horizontalArrangement = Arrangement.spacedBy(cellGap)) {
+                for (col in 0 until 9) {
+                    val index = row * 9 + col
+                    val filled = boardCells.getOrElse(index) { false }
+                    val clearEpoch = clearEpochs[index]
+                    val previewHit = dropPreview?.inBoundsCells?.contains(index) == true
+
+                    BoardCell(
+                        index = index,
+                        filled = filled,
+                        clearEpoch = clearEpoch,
+                        previewHit = previewHit,
+                        previewValid = dropPreview?.valid == true,
+                        cellSize = cellSize,
+                        onTapped = { onCellTapped(row, col) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardCell(
+    index: Int,
+    filled: Boolean,
+    clearEpoch: Int?,
+    previewHit: Boolean,
+    previewValid: Boolean,
+    cellSize: Dp,
+    onTapped: () -> Unit
+) {
+    val clearProgress = remember(clearEpoch) { Animatable(0f) }
+    LaunchedEffect(clearEpoch) {
+        if (clearEpoch != null) {
+            clearProgress.snapTo(0f)
+            clearProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    val baseColor = when {
+        previewHit && previewValid -> Color(0xFF7EDC8A)
+        previewHit && !previewValid -> Color(0xFFE78888)
+        filled -> Color(0xFF2F4F4F)
+        else -> Color(0xFFECE7DC)
+    }
+
+    val animatedColor = if (clearEpoch != null) {
+        lerp(Color(0xFFF6C26B), Color(0xFFECE7DC), clearProgress.value)
+    } else {
+        baseColor
+    }
+
+    val zoom = if (clearEpoch != null) {
+        val p = clearProgress.value
+        if (p <= 0.45f) 1f + p * 0.35f else 1.1575f - (p - 0.45f) * 0.35f
+    } else {
+        1f
+    }
+
+    val alpha = if (clearEpoch != null) {
+        val p = clearProgress.value
+        if (p < 0.65f) 1f else 1f - ((p - 0.65f) / 0.35f)
+    } else {
+        1f
+    }
+
+    Box(
+        modifier = Modifier
+            .testTag("board_cell_${index / 9}_${index % 9}")
+            .size(cellSize)
+            .scale(zoom)
+            .alpha(alpha.coerceIn(0f, 1f))
+            .background(animatedColor, RoundedCornerShape(4.dp))
+            .clickable { onTapped() }
+    )
+}
